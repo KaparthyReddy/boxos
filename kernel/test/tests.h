@@ -10,6 +10,12 @@
     X(test_pic)         \
     X(test_exceptions)  \
     X(test_timer)       \
-    X(test_keyboard)
+    X(test_keyboard)    \
+    X(test_pmm)         \
+    X(test_vmm)         \
+    X(test_vmm_copy)    \
+    X(test_page_fault)  \
+    X(test_heap)        \
+    X(test_heap_stress)
 
 #endif
