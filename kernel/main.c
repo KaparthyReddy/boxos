@@ -1,6 +1,11 @@
 #include <stdint.h>
 
+#include "arch/gdt.h"
+#include "arch/idt.h"
 #include "arch/io.h"
+#include "arch/keyboard.h"
+#include "arch/pic.h"
+#include "arch/pit.h"
 #include "bootinfo.h"
 #include "console.h"
 #include "lib/printf.h"
@@ -9,15 +14,24 @@
 
 #define BOXOS_VERSION "0.1.0"
 #define KERNEL_BASE 0x10000u
+#define TIMER_HZ 100u
 
 extern char __kernel_end[];
 
 void kernel_main(void) {
     console_init();
-    kprintf("boxos %s\n", BOXOS_VERSION);
+    kprintf("\nboxos %s\n", BOXOS_VERSION);
     kprintf("kernel image: %u KB\n", ((uint32_t)(uintptr_t)__kernel_end - KERNEL_BASE) / 1024u);
     bootinfo_print();
     kprintf("usable memory: %u KB\n", bootinfo_usable_kb());
+
+    gdt_init();
+    idt_init();
+    pic_init();
+    pit_init(TIMER_HZ);
+    keyboard_init();
+    __asm__ volatile("sti");
+    kprintf("interrupts enabled (timer %u Hz)\n", pit_frequency());
 
 #ifdef BOX_SELFTEST
     int failures = selftest_run();
@@ -25,5 +39,7 @@ void kernel_main(void) {
 #endif
 
     kprintf("boot complete\n");
-    cpu_halt_forever();
+    for (;;) {
+        __asm__ volatile("hlt");
+    }
 }
