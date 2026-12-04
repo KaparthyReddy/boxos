@@ -18,8 +18,10 @@ endif
 
 CFLAGS := -std=gnu11 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin \
 	-fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
-	-fcf-protection=none -mno-sse -mno-sse2 -mno-mmx \
+	-fcf-protection=none -mno-sse -mno-sse2 -mno-mmx -Wa,--noexecstack \
 	-Wall -Wextra -Werror=implicit-function-declaration -O2 -g -Ikernel $(EXTRA_CFLAGS)
+
+LDFLAGS := -nostdlib -z noexecstack --no-warn-rwx-segments
 
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
 
@@ -34,7 +36,7 @@ IMAGE_KB := 1024
 QEMU_FLAGS := -drive format=raw,file=$(BUILD)/boxos.img -m 64M -no-reboot \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04
 
-.PHONY: all test e2e run run-gui check-tools clean
+.PHONY: all test e2e run run-gui stop check-tools clean
 
 all: $(BUILD)/boxos.img
 
@@ -47,7 +49,7 @@ $(BUILD)/%.asm.o: %.asm
 	$(NASM) -f elf32 -g -F dwarf $< -o $@
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJ) kernel/linker.ld
-	$(LD) -nostdlib -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(LIBGCC)
+	$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(LIBGCC)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
@@ -71,10 +73,14 @@ $(BUILD)/boxos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=9 conv=notrunc 2>/dev/null
 
 run: $(BUILD)/boxos.img
+	@echo "leave QEMU with Ctrl-A then X"
 	$(QEMU) $(QEMU_FLAGS) -nographic
 
 run-gui: $(BUILD)/boxos.img
 	$(QEMU) $(QEMU_FLAGS) -serial stdio
+
+stop:
+	-pkill -f qemu-system-i386
 
 test:
 	$(MAKE) BUILD=build/test EXTRA_CFLAGS=-DBOX_SELFTEST build/test/boxos.img
