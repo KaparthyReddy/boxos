@@ -9,6 +9,9 @@
 #include "bootinfo.h"
 #include "console.h"
 #include "lib/printf.h"
+#include "mm/heap.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
 #include "qemu.h"
 #include "test/selftest.h"
 
@@ -30,6 +33,15 @@ void kernel_main(void) {
     pic_init();
     pit_init(TIMER_HZ);
     keyboard_init();
+
+    pmm_init();
+    vmm_init();
+    heap_init();
+    HeapStats hs;
+    heap_stats(&hs);
+    kprintf("memory: %u KB free of %u KB, paging on, kernel heap %u KB\n",
+            pmm_free_frames() * 4u, pmm_usable_frames() * 4u, hs.total / 1024u);
+
     __asm__ volatile("sti");
     kprintf("interrupts enabled (timer %u Hz)\n", pit_frequency());
 
