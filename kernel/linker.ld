@@ -28,6 +28,8 @@ SECTIONS
 
     __kernel_end = ALIGN(16);
 
+    ASSERT(__kernel_end <= 0x80000, "kernel image does not fit below 512 KB")
+
     /DISCARD/ : {
         *(.comment)
         *(.eh_frame)
