@@ -8,6 +8,7 @@
 static IrqHandler irq_handlers[16];
 static ExceptionHook exception_hook;
 static SyscallHandler syscall_handler;
+static UserFaultHandler user_fault_handler;
 
 static const char *const exception_names[32] = {
     "divide error",
@@ -58,6 +59,10 @@ void trap_set_syscall_handler(SyscallHandler fn) {
     syscall_handler = fn;
 }
 
+void trap_set_user_fault_handler(UserFaultHandler fn) {
+    user_fault_handler = fn;
+}
+
 static __attribute__((noreturn)) void exception_panic(const TrapFrame *tf) {
     uint32_t cr2 = 0;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
@@ -75,6 +80,9 @@ static __attribute__((noreturn)) void exception_panic(const TrapFrame *tf) {
 void trap_handler(TrapFrame *tf) {
     uint32_t v = tf->vector;
     if (v < 32) {
+        if ((tf->cs & 3u) == 3u && user_fault_handler != NULL) {
+            user_fault_handler(tf);
+        }
         if (exception_hook != NULL && exception_hook(tf)) {
             return;
         }
@@ -85,10 +93,10 @@ void trap_handler(TrapFrame *tf) {
         if (pic_handle_spurious(irq)) {
             return;
         }
+        pic_eoi(irq);
         if (irq_handlers[irq] != NULL) {
             irq_handlers[irq](tf);
         }
-        pic_eoi(irq);
         return;
     }
     if (v == 0x80) {
