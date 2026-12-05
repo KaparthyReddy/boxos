@@ -16,14 +16,23 @@ LD := ld -m elf_i386
 OBJCOPY := objcopy
 endif
 
+LD_NOWARN := $(shell $(LD) --help 2>/dev/null | grep -q -- --no-warn-rwx-segments && echo --no-warn-rwx-segments)
+LDFLAGS := -nostdlib -z noexecstack $(LD_NOWARN)
+
 CFLAGS := -std=gnu11 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin \
 	-fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
 	-fcf-protection=none -mno-sse -mno-sse2 -mno-mmx -Wa,--noexecstack \
 	-Wall -Wextra -Werror=implicit-function-declaration -O2 -g -Ikernel $(EXTRA_CFLAGS)
 
-LDFLAGS := -nostdlib -z noexecstack --no-warn-rwx-segments
+USER_CFLAGS := -std=gnu11 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin \
+	-fno-asynchronous-unwind-tables -fcf-protection=none -mno-sse -mno-sse2 -mno-mmx \
+	-Wa,--noexecstack -Wall -Wextra -O2 -Ikernel -Iuser
 
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
+
+USER_PROGS := hello crasher spinner sleeper memhog badcall spawner counter
+USER_OBJ := $(USER_PROGS:%=$(BUILD)/user/%.o) $(BUILD)/user/ulib.o
+USER_BIN_OBJ := $(USER_PROGS:%=$(BUILD)/user/%.bin.o)
 
 KERNEL_C := $(shell find kernel -name '*.c' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
@@ -37,6 +46,7 @@ QEMU_FLAGS := -drive format=raw,file=$(BUILD)/boxos.img -m 64M -no-reboot \
 	-device isa-debug-exit,iobase=0xf4,iosize=0x04
 
 .PHONY: all test e2e run run-gui stop check-tools clean
+.SECONDARY:
 
 all: $(BUILD)/boxos.img
 
@@ -48,8 +58,21 @@ $(BUILD)/%.asm.o: %.asm
 	@mkdir -p $(dir $@)
 	$(NASM) -f elf32 -g -F dwarf $< -o $@
 
-$(BUILD)/kernel.elf: $(KERNEL_OBJ) kernel/linker.ld
-	$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(LIBGCC)
+$(BUILD)/user/%.o: user/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/user/%.elf: $(BUILD)/user/%.o $(BUILD)/user/ulib.o user/linker.ld
+	$(LD) $(LDFLAGS) -T user/linker.ld -o $@ $< $(BUILD)/user/ulib.o
+
+$(BUILD)/user/%.bin: $(BUILD)/user/%.elf
+	$(OBJCOPY) -O binary $< $@
+
+$(BUILD)/user/%.bin.o: $(BUILD)/user/%.bin
+	cd $(BUILD)/user && $(OBJCOPY) -I binary -O elf32-i386 -B i386 $*.bin $*.bin.o
+
+$(BUILD)/kernel.elf: $(KERNEL_OBJ) $(USER_BIN_OBJ) kernel/linker.ld
+	$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(USER_BIN_OBJ) $(LIBGCC)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
@@ -85,7 +108,7 @@ stop:
 test:
 	$(MAKE) BUILD=build/test EXTRA_CFLAGS=-DBOX_SELFTEST build/test/boxos.img
 	$(PYTHON) tools/qemu_test.py --image build/test/boxos.img --exit-code 1 \
-		--expect "SELFTEST PASSED" --timeout 30
+		--expect "SELFTEST PASSED" --timeout 60
 
 e2e: $(BUILD)/boxos.img
 	$(PYTHON) tools/qemu_test.py --image $(BUILD)/boxos.img \
@@ -100,4 +123,4 @@ check-tools:
 clean:
 	rm -rf build
 
--include $(KERNEL_OBJ:.o=.d)
+-include $(KERNEL_OBJ:.o=.d) $(USER_OBJ:.o=.d)
