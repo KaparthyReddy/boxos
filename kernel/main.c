@@ -12,6 +12,8 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "proc/process.h"
+#include "proc/syscall.h"
 #include "qemu.h"
 #include "test/selftest.h"
 
@@ -42,6 +44,9 @@ void kernel_main(void) {
     kprintf("memory: %u KB free of %u KB, paging on, kernel heap %u KB\n",
             pmm_free_frames() * 4u, pmm_usable_frames() * 4u, hs.total / 1024u);
 
+    proc_init();
+    syscall_init();
+
     __asm__ volatile("sti");
     kprintf("interrupts enabled (timer %u Hz)\n", pit_frequency());
 
@@ -51,7 +56,5 @@ void kernel_main(void) {
 #endif
 
     kprintf("boot complete\n");
-    for (;;) {
-        __asm__ volatile("hlt");
-    }
+    sched_idle_loop();
 }
