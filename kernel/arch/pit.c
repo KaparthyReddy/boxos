@@ -8,10 +8,17 @@
 
 static volatile uint32_t ticks;
 static uint32_t current_hz;
+static PitHook tick_hook;
 
 static void pit_irq(TrapFrame *tf) {
-    (void)tf;
     ticks++;
+    if (tick_hook != NULL) {
+        tick_hook(tf);
+    }
+}
+
+void pit_set_hook(PitHook hook) {
+    tick_hook = hook;
 }
 
 void pit_init(uint32_t hz) {
