@@ -7,6 +7,7 @@
 #include "arch/pic.h"
 #include "arch/pit.h"
 #include "bootinfo.h"
+#include "box/box.h"
 #include "console.h"
 #include "fs/images.h"
 #include "lib/printf.h"
@@ -16,6 +17,7 @@
 #include "proc/process.h"
 #include "proc/syscall.h"
 #include "qemu.h"
+#include "shell/shell.h"
 #include "test/selftest.h"
 
 #define BOXOS_VERSION "0.1.0"
@@ -49,6 +51,7 @@ void kernel_main(void) {
 
     proc_init();
     syscall_init();
+    box_init();
 
     __asm__ volatile("sti");
     kprintf("interrupts enabled (timer %u Hz)\n", pit_frequency());
@@ -59,5 +62,5 @@ void kernel_main(void) {
 #endif
 
     kprintf("boot complete\n");
-    sched_idle_loop();
+    shell_run();
 }
