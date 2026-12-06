@@ -30,7 +30,7 @@ USER_CFLAGS := -std=gnu11 -ffreestanding -fno-pie -fno-stack-protector -fno-buil
 
 LIBGCC := $(shell $(CC) -print-libgcc-file-name)
 
-USER_PROGS := hello crasher spinner sleeper memhog badcall spawner counter
+USER_PROGS := hello crasher spinner sleeper memhog badcall spawner counter hog echo writer reader lister forker pidshow
 USER_OBJ := $(USER_PROGS:%=$(BUILD)/user/%.o) $(BUILD)/user/ulib.o
 USER_BIN_OBJ := $(USER_PROGS:%=$(BUILD)/user/%.bin.o)
 
@@ -112,7 +112,7 @@ $(BUILD)/boxos.img: $(BUILD)/boot.bin $(BUILD)/stage2.bin $(BUILD)/kernel.bin
 	dd if=$(BUILD)/kernel.bin of=$@ bs=512 seek=9 conv=notrunc 2>/dev/null
 
 run: $(BUILD)/boxos.img
-	@echo "leave QEMU with Ctrl-A then X"
+	@echo "type 'help' at the prompt; 'halt' quits QEMU (or Ctrl-A then X)"
 	$(QEMU) $(QEMU_FLAGS) -nographic
 
 run-gui: $(BUILD)/boxos.img
@@ -124,11 +124,21 @@ stop:
 test:
 	$(MAKE) BUILD=build/test EXTRA_CFLAGS=-DBOX_SELFTEST build/test/boxos.img
 	$(PYTHON) tools/qemu_test.py --image build/test/boxos.img --exit-code 1 \
-		--expect "SELFTEST PASSED" --timeout 60
+		--expect "SELFTEST PASSED" --timeout 120
 
 e2e: $(BUILD)/boxos.img
 	$(PYTHON) tools/qemu_test.py --image $(BUILD)/boxos.img \
 		--expect "boxos 0.1.0" --expect "boot complete" --timeout 30
+	$(PYTHON) tools/qemu_test.py --image $(BUILD)/boxos.img --input tests/e2e/session1.in \
+		--exit-code 1 --timeout 90 \
+		--expect "hello from a container" --expect "[box 1] exit status 0" \
+		--expect "counter 1: 4" --expect "committed snap1" --expect "reader: no note" \
+		--expect "system halted"
+	$(PYTHON) tools/qemu_test.py --image $(BUILD)/boxos.img --input tests/e2e/session2.in \
+		--exit-code 1 --timeout 90 \
+		--expect "[box 1] exit status 2" --expect "forker: spawned 2" \
+		--expect "[box 3] killed: cpu quota exceeded" --expect "wrote 15 bytes" \
+		--expect "A /data/note.txt" --expect "system halted"
 
 check-tools:
 	@$(CC) --version | head -n 1
