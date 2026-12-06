@@ -1,9 +1,10 @@
 #include "ulib.h"
 
 __attribute__((section(".text.start"))) void _start(void) {
-    volatile unsigned acc = 0;
+    unsigned acc = 0;
     for (unsigned i = 0; i < 30000000u; i++) {
         acc += i;
+        __asm__ volatile("" : "+r"(acc));
     }
-    u_exit(42);
+    u_exit(acc == 0xFFFFFFFFu ? 1 : 42);
 }
