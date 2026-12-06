@@ -3,8 +3,11 @@
 #include "arch/gdt.h"
 #include "arch/irq.h"
 #include "arch/pit.h"
+#include "box/box.h"
+#include "fs/vfs.h"
 #include "lib/printf.h"
 #include "lib/string.h"
+#include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "panic.h"
@@ -34,14 +37,22 @@ const char *pstate_name(PState state) {
 
 static void user_fault(TrapFrame *tf) {
     Process *p = current;
-    kprintf("process %d (%s) killed: exception %u at eip=%08x", p->pid, p->name, tf->vector,
-            tf->eip);
-    if (tf->vector == 14) {
+    char msg[160];
+    int n = ksnprintf(msg, sizeof msg, "process %d (%s) killed: exception %u at eip=%08x", p->vpid,
+                      p->name, tf->vector, tf->eip);
+    if (tf->vector == 14 && n > 0 && n < (int)sizeof msg) {
         uint32_t cr2 = 0;
         __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
-        kprintf(" addr=%08x", cr2);
+        ksnprintf(msg + n, sizeof msg - (size_t)n, " addr=%08x", cr2);
     }
-    kprintf("\n");
+    if (p->box != 0) {
+        Box *b = box_get(p->box);
+        if (b != NULL) {
+            box_logf(b, "%s\n", msg);
+        }
+    } else {
+        kprintf("%s\n", msg);
+    }
     proc_exit(-11);
 }
 
@@ -49,6 +60,7 @@ void proc_init(void) {
     memset(procs, 0, sizeof procs);
     Process *k = &procs[0];
     k->pid = 0;
+    k->vpid = 0;
     k->parent = -1;
     k->state = P_RUNNING;
     strncpy(k->name, "kernel", PROC_NAME_MAX - 1);
@@ -98,6 +110,7 @@ static Process *proc_alloc(const char *name, int parent) {
             return NULL;
         }
         p->pid = next_pid++;
+        p->vpid = p->pid;
         p->parent = parent;
         p->kstack = ks;
         p->kstack_top = ks + KSTACK_FRAMES * PAGE_SIZE;
@@ -109,6 +122,9 @@ static Process *proc_alloc(const char *name, int parent) {
 }
 
 static void proc_release(Process *p) {
+    if (p->box != 0 && p->pages > 0) {
+        box_uncharge_pages(p->box, p->pages);
+    }
     if (p->pd != 0 && p->pd != vmm_kernel_pd()) {
         vmm_destroy_space(p->pd);
     }
@@ -134,7 +150,13 @@ bool proc_alloc_user_page(Process *p, uint32_t virt) {
     if (p->mem_limit != 0 && p->pages >= p->mem_limit) {
         return false;
     }
+    if (p->box != 0 && !box_charge_page(p->box)) {
+        return false;
+    }
     if (!vmm_map_alloc(p->pd, virt, PTE_USER | PTE_WRITE)) {
+        if (p->box != 0) {
+            box_uncharge_pages(p->box, 1);
+        }
         return false;
     }
     p->pages++;
@@ -144,20 +166,31 @@ bool proc_alloc_user_page(Process *p, uint32_t virt) {
 void proc_free_user_page(Process *p, uint32_t virt) {
     if (vmm_unmap(p->pd, virt) && p->pages > 0) {
         p->pages--;
+        if (p->box != 0) {
+            box_uncharge_pages(p->box, 1);
+        }
     }
 }
 
-int proc_spawn_user(const char *prog_name, int parent) {
-    const Program *prog = prog_find(prog_name);
-    if (prog == NULL) {
+int proc_spawn_image(const uint8_t *code, size_t size, const char *name, const char *args,
+                     int parent, int box) {
+    if (code == NULL || size == 0 || size > PROC_IMAGE_MAX) {
         return -1;
     }
     uint32_t flags = irq_save();
-    Process *p = proc_alloc(prog_name, parent);
+    if (box != 0) {
+        int chk = box_check_spawn(box);
+        if (chk != 0) {
+            irq_restore(flags);
+            return chk;
+        }
+    }
+    Process *p = proc_alloc(name, parent);
     if (p == NULL) {
         irq_restore(flags);
         return -1;
     }
+    p->box = box;
     p->pd = vmm_create_space();
     if (p->pd == 0) {
         p->pd = vmm_kernel_pd();
@@ -165,7 +198,6 @@ int proc_spawn_user(const char *prog_name, int parent) {
         irq_restore(flags);
         return -1;
     }
-    size_t size = (size_t)(prog->end - prog->start);
     uint32_t image_pages = (uint32_t)((size + PAGE_SIZE - 1) / PAGE_SIZE) + 1u;
     bool ok = true;
     for (uint32_t i = 0; ok && i < image_pages; i++) {
@@ -175,7 +207,7 @@ int proc_spawn_user(const char *prog_name, int parent) {
         ok = proc_alloc_user_page(p, USER_TOP - (i + 1u) * PAGE_SIZE);
     }
     if (ok) {
-        ok = vmm_copy_to(p->pd, USER_BASE, prog->start, size);
+        ok = vmm_copy_to(p->pd, USER_BASE, code, size);
     }
     if (!ok) {
         proc_release(p);
@@ -186,10 +218,55 @@ int proc_spawn_user(const char *prog_name, int parent) {
     p->user_entry = USER_BASE;
     p->user_esp = USER_TOP - 16u;
     p->brk = USER_HEAP_BASE;
+    p->vpid = box != 0 ? box_next_vpid(box) : p->pid;
+    if (args != NULL) {
+        strncpy(p->args, args, PROC_ARGS_MAX - 1);
+    }
     init_kstack(p);
     p->state = P_RUNNABLE;
+    if (box != 0) {
+        box_on_spawn(box, p->pid);
+    }
     int pid = p->pid;
     irq_restore(flags);
+    return pid;
+}
+
+int proc_spawn_user(const char *prog_name, int parent) {
+    const Program *prog = prog_find(prog_name);
+    if (prog == NULL) {
+        return -1;
+    }
+    return proc_spawn_image(prog->start, (size_t)(prog->end - prog->start), prog_name, NULL,
+                            parent, 0);
+}
+
+int proc_spawn_path(Fs *fs, const char *path, const char *args, int parent, int box) {
+    FsStat st;
+    int r = vfs_stat(fs, path, &st);
+    if (r != 0) {
+        return r;
+    }
+    if (st.type != FS_FILE) {
+        return FS_EISDIR;
+    }
+    if (st.size == 0 || st.size > PROC_IMAGE_MAX) {
+        return FS_EINVAL;
+    }
+    uint8_t *data = NULL;
+    uint32_t size = 0;
+    r = vfs_read_all(fs, path, &data, &size);
+    if (r != 0) {
+        return r;
+    }
+    const char *base = path;
+    for (const char *q = path; *q != '\0'; q++) {
+        if (*q == '/') {
+            base = q + 1;
+        }
+    }
+    int pid = proc_spawn_image(data, size, base, args, parent, box);
+    kfree(data);
     return pid;
 }
 
@@ -220,18 +297,19 @@ void proc_start(void) {
     proc_exit(0);
 }
 
-void proc_exit(int code) {
-    irq_save();
-    Process *p = current;
-    if (p->pid == 0) {
-        kpanic("the kernel main thread cannot exit");
-    }
+static void proc_teardown(Process *p, int code) {
     p->exit_code = code;
     if (p->pd != vmm_kernel_pd()) {
-        vmm_switch(vmm_kernel_pd());
+        if (p == current) {
+            vmm_switch(vmm_kernel_pd());
+        }
         vmm_destroy_space(p->pd);
         p->pd = vmm_kernel_pd();
     }
+    if (p->box != 0 && p->pages > 0) {
+        box_uncharge_pages(p->box, p->pages);
+    }
+    p->pages = 0;
     for (int i = 1; i < MAX_PROCS; i++) {
         if (procs[i].state != P_UNUSED && procs[i].parent == p->pid) {
             procs[i].parent = -1;
@@ -245,8 +323,33 @@ void proc_exit(int code) {
         parent->state = P_RUNNABLE;
     }
     p->state = P_ZOMBIE;
+    if (p->box != 0) {
+        box_on_exit(p->box, p->pid, code);
+    }
+}
+
+void proc_exit(int code) {
+    irq_save();
+    Process *p = current;
+    if (p->pid == 0) {
+        kpanic("the kernel main thread cannot exit");
+    }
+    proc_teardown(p, code);
     schedule();
     kpanic("zombie process was scheduled again");
+}
+
+void proc_kill(Process *p, int code) {
+    if (p == NULL || p->pid == 0 || p->state == P_UNUSED || p->state == P_ZOMBIE) {
+        return;
+    }
+    uint32_t flags = irq_save();
+    if (p == current) {
+        irq_restore(flags);
+        proc_exit(code);
+    }
+    proc_teardown(p, code);
+    irq_restore(flags);
 }
 
 void proc_reap_detached(void) {
@@ -260,7 +363,18 @@ void proc_reap_detached(void) {
     irq_restore(flags);
 }
 
-int proc_wait(int pid, int *code) {
+void proc_reap_box(int box) {
+    uint32_t flags = irq_save();
+    for (int i = 1; i < MAX_PROCS; i++) {
+        Process *q = &procs[i];
+        if (q->state == P_ZOMBIE && q->box == box && q != current) {
+            proc_release(q);
+        }
+    }
+    irq_restore(flags);
+}
+
+int proc_wait_ex(int pid, int *code, int *vpid_out) {
     Process *me = current;
     for (;;) {
         uint32_t flags = irq_save();
@@ -278,6 +392,9 @@ int proc_wait(int pid, int *code) {
                 int child = q->pid;
                 if (code != NULL) {
                     *code = q->exit_code;
+                }
+                if (vpid_out != NULL) {
+                    *vpid_out = q->vpid;
                 }
                 proc_release(q);
                 irq_restore(flags);
@@ -299,4 +416,8 @@ int proc_wait(int pid, int *code) {
         schedule();
         irq_restore(flags);
     }
+}
+
+int proc_wait(int pid, int *code) {
+    return proc_wait_ex(pid, code, NULL);
 }
