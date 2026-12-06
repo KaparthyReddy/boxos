@@ -1,5 +1,7 @@
 #include "arch/pit.h"
 
+#include <stddef.h>
+
 #include "arch/io.h"
 #include "arch/isr.h"
 #include "arch/pic.h"
