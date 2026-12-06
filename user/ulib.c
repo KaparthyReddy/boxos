@@ -1,6 +1,6 @@
 #include "ulib.h"
 
-static unsigned slen(const char *s) {
+unsigned u_strlen(const char *s) {
     unsigned n = 0;
     while (s[n] != '\0') {
         n++;
@@ -9,7 +9,7 @@ static unsigned slen(const char *s) {
 }
 
 void u_puts(const char *s) {
-    sys_write(1, s, slen(s));
+    sys_write(1, s, u_strlen(s));
 }
 
 void u_putint(int v) {
