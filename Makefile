@@ -34,6 +34,9 @@ USER_PROGS := hello crasher spinner sleeper memhog badcall spawner counter
 USER_OBJ := $(USER_PROGS:%=$(BUILD)/user/%.o) $(BUILD)/user/ulib.o
 USER_BIN_OBJ := $(USER_PROGS:%=$(BUILD)/user/%.bin.o)
 
+IMAGES := base tiny
+IMAGE_BIN_OBJ := $(IMAGES:%=$(BUILD)/images/%.bxi.o)
+
 KERNEL_C := $(shell find kernel -name '*.c' | sort)
 KERNEL_ASM := $(shell find kernel -name '*.asm' | sort)
 KERNEL_OBJ := $(KERNEL_C:%.c=$(BUILD)/%.o) $(KERNEL_ASM:%.asm=$(BUILD)/%.asm.o)
@@ -71,8 +74,21 @@ $(BUILD)/user/%.bin: $(BUILD)/user/%.elf
 $(BUILD)/user/%.bin.o: $(BUILD)/user/%.bin
 	cd $(BUILD)/user && $(OBJCOPY) -I binary -O elf32-i386 -B i386 $*.bin $*.bin.o
 
-$(BUILD)/kernel.elf: $(KERNEL_OBJ) $(USER_BIN_OBJ) kernel/linker.ld
-	$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(USER_BIN_OBJ) $(LIBGCC)
+$(BUILD)/images/base.bxi: tools/mkimage.py $(shell find images/base -type f) \
+		$(USER_PROGS:%=$(BUILD)/user/%.bin)
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/mkimage.py --dir images/base --mkdir home --mkdir tmp \
+		$(foreach p,$(USER_PROGS),--add bin/$(p)=$(BUILD)/user/$(p).bin) -o $@
+
+$(BUILD)/images/tiny.bxi: tools/mkimage.py $(shell find images/tiny -type f)
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/mkimage.py --dir images/tiny -o $@
+
+$(BUILD)/images/%.bxi.o: $(BUILD)/images/%.bxi
+	cd $(BUILD)/images && $(OBJCOPY) -I binary -O elf32-i386 -B i386 $*.bxi $*.bxi.o
+
+$(BUILD)/kernel.elf: $(KERNEL_OBJ) $(USER_BIN_OBJ) $(IMAGE_BIN_OBJ) kernel/linker.ld
+	$(LD) $(LDFLAGS) -T kernel/linker.ld -o $@ $(KERNEL_OBJ) $(USER_BIN_OBJ) $(IMAGE_BIN_OBJ) $(LIBGCC)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@
