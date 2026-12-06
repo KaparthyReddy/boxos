@@ -12,7 +12,14 @@
     X(memhog)        \
     X(badcall)       \
     X(spawner)       \
-    X(counter)
+    X(counter)       \
+    X(hog)           \
+    X(echo)          \
+    X(writer)        \
+    X(reader)        \
+    X(lister)        \
+    X(forker)        \
+    X(pidshow)
 
 typedef struct {
     const char *name;
