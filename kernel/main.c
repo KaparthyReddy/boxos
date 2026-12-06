@@ -8,6 +8,7 @@
 #include "arch/pit.h"
 #include "bootinfo.h"
 #include "console.h"
+#include "fs/images.h"
 #include "lib/printf.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -43,6 +44,8 @@ void kernel_main(void) {
     heap_stats(&hs);
     kprintf("memory: %u KB free of %u KB, paging on, kernel heap %u KB\n",
             pmm_free_frames() * 4u, pmm_usable_frames() * 4u, hs.total / 1024u);
+
+    images_report();
 
     proc_init();
     syscall_init();
