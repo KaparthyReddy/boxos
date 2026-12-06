@@ -22,7 +22,7 @@ LDFLAGS := -nostdlib -z noexecstack $(LD_NOWARN)
 CFLAGS := -std=gnu11 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin \
 	-fno-asynchronous-unwind-tables -fno-tree-loop-distribute-patterns \
 	-fcf-protection=none -mno-sse -mno-sse2 -mno-mmx -Wa,--noexecstack \
-	-Wall -Wextra -Werror=implicit-function-declaration -O2 -g -Ikernel $(EXTRA_CFLAGS)
+	-Wall -Wextra -Wno-format -Werror=implicit-function-declaration -O2 -g -Ikernel $(EXTRA_CFLAGS)
 
 USER_CFLAGS := -std=gnu11 -ffreestanding -fno-pie -fno-stack-protector -fno-builtin \
 	-fno-asynchronous-unwind-tables -fcf-protection=none -mno-sse -mno-sse2 -mno-mmx \
