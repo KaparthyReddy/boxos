@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "arch/isr.h"
+#include "fs/vfs.h"
 
 #define MAX_PROCS 32
 #define KSTACK_FRAMES 2
@@ -13,6 +14,8 @@
 #define USER_HEAP_BASE 0x41000000u
 #define USER_HEAP_LIMIT 0x7F000000u
 #define PROC_NAME_MAX 16
+#define PROC_ARGS_MAX 64
+#define PROC_IMAGE_MAX (256u * 1024u)
 
 typedef enum {
     P_UNUSED = 0,
@@ -25,9 +28,11 @@ typedef enum {
 
 typedef struct Process {
     int pid;
+    int vpid;
     int parent;
     PState state;
     char name[PROC_NAME_MAX];
+    char args[PROC_ARGS_MAX];
     uint32_t pd;
     uint32_t esp;
     uint32_t kstack;
@@ -52,13 +57,19 @@ extern Process *current;
 
 void proc_init(void);
 int proc_spawn_user(const char *prog_name, int parent);
+int proc_spawn_image(const uint8_t *code, size_t size, const char *name, const char *args,
+                     int parent, int box);
+int proc_spawn_path(Fs *fs, const char *path, const char *args, int parent, int box);
 int proc_spawn_kthread(const char *name, void (*fn)(void *), void *arg, int parent);
 int proc_wait(int pid, int *code);
+int proc_wait_ex(int pid, int *code, int *vpid_out);
 __attribute__((noreturn)) void proc_exit(int code);
+void proc_kill(Process *p, int code);
 Process *proc_find(int pid);
 Process *proc_at(int index);
 int proc_count(void);
 void proc_reap_detached(void);
+void proc_reap_box(int box);
 bool proc_alloc_user_page(Process *p, uint32_t virt);
 void proc_free_user_page(Process *p, uint32_t virt);
 const char *pstate_name(PState state);
