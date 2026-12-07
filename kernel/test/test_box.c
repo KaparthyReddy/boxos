@@ -49,8 +49,7 @@ static Box *new_box(const char *image, const char *name, const BoxLimits *lim) {
     BoxLimits none;
     memset(&none, 0, sizeof none);
     int err = 0;
-    Box *b = box_create(image, name, lim != NULL ? lim : &none, &err);
-    return b;
+    return box_create(image, name, lim != NULL ? lim : &none, &err);
 }
 
 static int run_and_wait(Box *b, const char *prog, const char *args) {
@@ -59,6 +58,17 @@ static int run_and_wait(Box *b, const char *prog, const char *args) {
         return r;
     }
     return wait_exit(b) ? 0 : -999;
+}
+
+static bool file_is(Fs *fs, const char *path, const char *expected) {
+    uint8_t *data = NULL;
+    uint32_t size = 0;
+    if (vfs_read_all(fs, path, &data, &size) != 0) {
+        return false;
+    }
+    bool ok = size == strlen(expected) && memcmp(data, expected, size) == 0;
+    kfree(data);
+    return ok;
 }
 
 void test_box_begin(void) {
@@ -248,6 +258,7 @@ void test_box_fs_syscalls(void) {
     CHECK(log_has(b, "greeting.txt\n"));
     CHECK(log_has(b, "home/\n"));
     CHECK(log_has(b, "tmp/\n"));
+    CHECK(!log_has(b, "data/\n"));
 
     CHECK_INT(run_and_wait(b, "writer", "x y"), 0);
     CHECK(log_has(b, "wrote 3 bytes"));
@@ -281,4 +292,255 @@ void test_box_limits_mem(void) {
     CHECK_INT(a->init_code, 2);
     CHECK_INT(a->mem_pages, 0);
     CHECK_INT(run_and_wait(a, "hello", NULL), 0);
-    CHECK_
+    CHECK_INT(a->init_code, 0);
+
+    CHECK_INT(run_and_wait(b, "memhog", NULL), 0);
+    CHECK_INT(b->init_code, 0);
+    CHECK_INT(b->mem_pages, 0);
+    CHECK_INT(box_remove(a), 0);
+    CHECK_INT(box_remove(b), 0);
+}
+
+void test_box_limits_pids(void) {
+    BoxLimits lim;
+    memset(&lim, 0, sizeof lim);
+    lim.pids = 3;
+    Box *b = new_box("base", "pids3", &lim);
+    CHECK(b != NULL);
+    if (b == NULL) {
+        return;
+    }
+    CHECK_INT(run_and_wait(b, "forker", NULL), 0);
+    CHECK_INT(b->init_code, 2);
+    CHECK(log_has(b, "forker: spawned 2\n"));
+    CHECK_INT(box_remove(b), 0);
+
+    lim.pids = 1;
+    Box *c = new_box("base", "pids1", &lim);
+    CHECK(c != NULL);
+    if (c == NULL) {
+        return;
+    }
+    CHECK_INT(box_spawn(c, "hello", NULL, -1, NULL), 0);
+    CHECK_INT(box_spawn(c, "hello", NULL, -1, NULL), BOX_ELIMIT);
+    CHECK_INT(c->live, 1);
+    CHECK(wait_exit(c));
+    CHECK_INT(run_and_wait(c, "hello", NULL), 0);
+    CHECK_INT(c->init_code, 0);
+    CHECK_INT(box_remove(c), 0);
+}
+
+void test_box_limits_cpu(void) {
+    BoxLimits lim;
+    memset(&lim, 0, sizeof lim);
+    lim.cpu_ticks = 15;
+    Box *b = new_box("base", "cpu15", &lim);
+    Box *c = new_box("base", "cpufree", NULL);
+    CHECK(b != NULL && c != NULL);
+    if (b == NULL || c == NULL) {
+        return;
+    }
+    CHECK_INT(box_spawn(b, "hog", NULL, -1, NULL), 0);
+    CHECK(wait_exit(b));
+    CHECK(b->cpu_killed);
+    CHECK_INT(b->init_code, -9);
+    CHECK(b->cpu_ticks >= 15);
+    CHECK(log_has(b, "cpu quota exceeded"));
+    CHECK_INT(b->mem_pages, 0);
+
+    CHECK_INT(run_and_wait(c, "spinner", NULL), 0);
+    CHECK_INT(c->init_code, 42);
+    CHECK(!c->cpu_killed);
+    CHECK_INT(box_remove(b), 0);
+    CHECK_INT(box_remove(c), 0);
+}
+
+void test_box_disk_quota(void) {
+    BoxLimits lim;
+    memset(&lim, 0, sizeof lim);
+    lim.disk_kb = 1;
+    Box *b = new_box("base", "disk1", &lim);
+    CHECK(b != NULL);
+    if (b == NULL) {
+        return;
+    }
+    uint8_t *blob = kmalloc(2000);
+    CHECK(blob != NULL);
+    if (blob == NULL) {
+        box_remove(b);
+        return;
+    }
+    memset(blob, 'd', 2000);
+    CHECK_INT(vfs_write_file(b->root, "/home/big", blob, 2000), FS_ENOSPC);
+    CHECK_INT(vfs_write_file(b->root, "/home/big", blob, 500), 0);
+    CHECK_INT(ramfs_used(b->upper), 500);
+    CHECK_INT(vfs_write_file(b->root, "/home/more", blob, 600), FS_ENOSPC);
+    CHECK_INT(vfs_write_file(b->root, "/home/more", blob, 500), 0);
+    CHECK_INT(run_and_wait(b, "writer", "tiny"), 0);
+    CHECK(b->init_code != 0 || log_has(b, "wrote 4 bytes"));
+    kfree(blob);
+    CHECK_INT(box_remove(b), 0);
+}
+
+void test_box_stop_remove(void) {
+    Box *b = new_box("base", "stop1", NULL);
+    CHECK(b != NULL);
+    if (b == NULL) {
+        return;
+    }
+    CHECK_INT(box_spawn(b, "hog", NULL, -1, NULL), 0);
+    CHECK_INT(box_spawn(b, "hog", NULL, -1, NULL), 0);
+    CHECK_INT(b->live, 2);
+    pause_ticks(5);
+    CHECK_INT(b->state, BOX_RUNNING);
+    box_stop(b);
+    CHECK_INT(b->live, 0);
+    CHECK_INT(b->state, BOX_EXITED);
+    CHECK(b->stopped);
+    CHECK(b->init_done);
+    CHECK_INT(b->init_code, -9);
+    CHECK_INT(b->mem_pages, 0);
+    CHECK_INT(box_remove(b), 0);
+
+    Box *c = new_box("base", "stop2", NULL);
+    CHECK(c != NULL);
+    if (c == NULL) {
+        return;
+    }
+    CHECK_INT(box_spawn(c, "hog", NULL, -1, NULL), 0);
+    pause_ticks(3);
+    CHECK_INT(box_remove(c), 0);
+    CHECK(box_find("stop2") == NULL);
+    CHECK_INT(box_count(), 0);
+}
+
+void test_box_exec_running(void) {
+    Box *b = new_box("base", "exec1", NULL);
+    CHECK(b != NULL);
+    if (b == NULL) {
+        return;
+    }
+    CHECK_INT(box_spawn(b, "counter", NULL, -1, NULL), 0);
+    int pid = 0;
+    CHECK_INT(box_spawn(b, "hello", NULL, 0, &pid), 0);
+    CHECK_INT(b->live, 2);
+    int code = -1;
+    CHECK_INT(proc_wait(pid, &code), pid);
+    CHECK_INT(code, 0);
+    CHECK(log_has(b, "hello from ring 3"));
+    CHECK_INT(b->live, 1);
+    box_stop(b);
+    CHECK_INT(b->live, 0);
+    CHECK(b->init_done);
+    CHECK_INT(b->init_code, -9);
+    CHECK_INT(box_remove(b), 0);
+}
+
+void test_box_crash(void) {
+    Box *b = new_box("base", "crash", NULL);
+    CHECK(b != NULL);
+    if (b == NULL) {
+        return;
+    }
+    CHECK_INT(run_and_wait(b, "crasher", NULL), 0);
+    CHECK_INT(b->init_code, -11);
+    CHECK(log_has(b, "about to crash\n"));
+    CHECK(log_has(b, "(crasher) killed: exception 14"));
+    CHECK(log_has(b, "addr=00000000"));
+    CHECK_INT(b->mem_pages, 0);
+    CHECK_INT(run_and_wait(b, "hello", NULL), 0);
+    CHECK_INT(b->init_code, 0);
+    CHECK_INT(box_remove(b), 0);
+}
+
+void test_box_commit(void) {
+    Box *a = new_box("base", "cm-a", NULL);
+    CHECK(a != NULL);
+    if (a == NULL) {
+        return;
+    }
+    CHECK_INT(vfs_write_file(a->root, "/etc/motd", "custom\n", 7), 0);
+    CHECK_INT(vfs_mkdirs(a->root, "/data"), 0);
+    CHECK_INT(vfs_write_file(a->root, "/data/x", "xx", 2), 0);
+    CHECK_INT(vfs_unlink(a->root, "/etc/hostname"), 0);
+
+    Fs *snap = NULL;
+    CHECK_INT(box_snapshot(a, &snap), 0);
+    CHECK(snap != NULL);
+    if (snap == NULL) {
+        box_remove(a);
+        return;
+    }
+    uint32_t files = 0;
+    uint32_t bytes = 0;
+    CHECK_INT(registry_totals(snap, &files, &bytes), 0);
+    CHECK(files > 0);
+    CHECK_INT(registry_commit("snap1", "base", snap), 0);
+    CHECK(registry_exists("snap1"));
+    CHECK(!registry_is_builtin("snap1"));
+
+    ImageInfo info;
+    CHECK(registry_info(2, &info));
+    CHECK_STR(info.name, "snap1");
+    CHECK_STR(info.parent, "base");
+    CHECK(!info.builtin);
+    CHECK_INT(info.files, files);
+
+    Box *b = new_box("snap1", "cm-b", NULL);
+    Box *c = new_box("snap1", "cm-c", NULL);
+    CHECK(b != NULL && c != NULL);
+    if (b == NULL || c == NULL) {
+        box_remove(a);
+        return;
+    }
+    FsStat st;
+    CHECK(file_is(b->root, "/etc/motd", "custom\n"));
+    CHECK_INT(vfs_stat(b->root, "/etc/hostname", &st), FS_ENOENT);
+    CHECK(file_is(b->root, "/data/x", "xx"));
+    CHECK(file_is(b->root, "/greeting.txt", "hello from the base image\n"));
+    CHECK_INT(run_and_wait(b, "hello", NULL), 0);
+    CHECK(log_has(b, "hello from ring 3"));
+
+    CHECK_INT(vfs_write_file(b->root, "/etc/motd", "second\n", 7), 0);
+    CHECK(file_is(b->root, "/etc/motd", "second\n"));
+    CHECK(file_is(c->root, "/etc/motd", "custom\n"));
+    CHECK(file_is(a->root, "/etc/motd", "custom\n"));
+
+    CHECK_INT(registry_remove("snap1"), 0);
+    CHECK(!registry_exists("snap1"));
+    CHECK_INT(registry_remove("snap1"), BOX_ENOIMAGE);
+    CHECK_INT(run_and_wait(c, "hello", NULL), 0);
+    CHECK(file_is(c->root, "/data/x", "xx"));
+    CHECK_INT(registry_remove("base"), BOX_EBUILTIN);
+
+    Fs *tmp = ramfs_create(0);
+    CHECK_INT(registry_commit("base", "base", tmp), BOX_ENAME);
+    CHECK_INT(registry_commit("bad name", "base", tmp), BOX_ENAME);
+    fs_put(tmp);
+
+    char nm[16];
+    for (int i = 0; i < REG_MAX_COMMITTED; i++) {
+        ksnprintf(nm, sizeof nm, "fill%d", i);
+        CHECK_INT(registry_commit(nm, "base", ramfs_create(0)), 0);
+    }
+    Fs *extra = ramfs_create(0);
+    CHECK_INT(registry_commit("fill-extra", "base", extra), BOX_ENOSLOT);
+    fs_put(extra);
+    CHECK_INT(registry_commit("fill0", "base", ramfs_create(0)), 0);
+    for (int i = 0; i < REG_MAX_COMMITTED; i++) {
+        ksnprintf(nm, sizeof nm, "fill%d", i);
+        CHECK_INT(registry_remove(nm), 0);
+    }
+
+    CHECK_INT(box_remove(a), 0);
+    CHECK_INT(box_remove(b), 0);
+    CHECK_INT(box_remove(c), 0);
+}
+
+void test_box_end(void) {
+    proc_reap_detached();
+    CHECK_INT(box_count(), 0);
+    CHECK_INT(proc_count(), 0);
+    CHECK_INT(pmm_free_frames(), base_frames);
+    CHECK_INT(heap_used_now(), base_heap);
+}
