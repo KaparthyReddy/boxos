@@ -39,8 +39,14 @@ def main():
     parser.add_argument("--reject", action="append", default=[])
     parser.add_argument("--exit-code", type=int, default=None)
     parser.add_argument("--input", default=None)
+    parser.add_argument("--input-after", default="boxos> ")
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
+
+    pending = None
+    if args.input:
+        with open(args.input, "rb") as handle:
+            pending = handle.read()
 
     proc = subprocess.Popen(
         build_command(args),
@@ -48,14 +54,6 @@ def main():
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    if args.input:
-        with open(args.input, "rb") as handle:
-            data = handle.read()
-        try:
-            proc.stdin.write(data)
-            proc.stdin.flush()
-        except BrokenPipeError:
-            pass
 
     fd = proc.stdout.fileno()
     os.set_blocking(fd, False)
@@ -74,6 +72,13 @@ def main():
             if data:
                 chunks.append(data)
         text = decode(chunks)
+        if pending is not None and args.input_after in text:
+            try:
+                proc.stdin.write(pending)
+                proc.stdin.flush()
+            except BrokenPipeError:
+                pass
+            pending = None
         if args.reject and any(item in text for item in args.reject):
             reason = "rejected"
             break
@@ -104,6 +109,8 @@ def main():
     rejected = [item for item in args.reject if item in text]
     if rejected:
         problems.append(f"found rejected output: {rejected}")
+    if pending is not None:
+        problems.append(f"never saw the prompt '{args.input_after}', input was not sent")
     if args.exit_code is not None:
         if reason != "exited":
             problems.append(f"qemu did not exit by itself ({reason})")
