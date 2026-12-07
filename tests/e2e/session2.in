@@ -1,0 +1,6 @@
+run --pids 3 base forker
+run --name w base writer hello from box!
+diff w
+run --name h --cpu 20 base hog
+ps -a
+halt
