@@ -1,0 +1,6 @@
+run base echo hello from a container
+run --name c base counter
+write 2 /etc/greeting hi
+commit 2 snap1
+run snap1 reader
+halt
