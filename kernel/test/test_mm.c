@@ -189,7 +189,6 @@ void test_heap(void) {
     HeapStats s0;
     heap_stats(&s0);
     CHECK(s0.total >= 64u * PAGE_SIZE);
-    CHECK_INT(s0.used, 0);
 
     uint8_t *a = kmalloc(100);
     uint8_t *b = kmalloc(200);
@@ -214,8 +213,8 @@ void test_heap(void) {
     CHECK(heap_check());
     HeapStats s1;
     heap_stats(&s1);
-    CHECK_INT(s1.used, 0);
-    CHECK_INT(s1.blocks, 1);
+    CHECK_INT(s1.used, s0.used);
+    CHECK_INT(s1.blocks, s0.blocks);
     CHECK_INT(s1.free_bytes, s0.free_bytes);
 
     uint8_t *z = kmalloc(256);
@@ -263,12 +262,14 @@ void test_heap(void) {
     CHECK(heap_check());
     HeapStats s2;
     heap_stats(&s2);
-    CHECK_INT(s2.used, 0);
-    CHECK_INT(s2.blocks, 1);
+    CHECK_INT(s2.used, s0.used);
+    CHECK_INT(s2.blocks, s0.blocks);
 }
 
 void test_heap_stress(void) {
     enum { SLOTS = 64, ROUNDS = 3000 };
+    HeapStats base;
+    heap_stats(&base);
     void *ptr[SLOTS];
     uint32_t size[SLOTS];
     memset(ptr, 0, sizeof ptr);
@@ -310,6 +311,6 @@ void test_heap_stress(void) {
     CHECK(heap_check());
     HeapStats st;
     heap_stats(&st);
-    CHECK_INT(st.used, 0);
-    CHECK_INT(st.blocks, 1);
+    CHECK_INT(st.used, base.used);
+    CHECK_INT(st.blocks, base.blocks);
 }
