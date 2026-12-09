@@ -1,0 +1,8 @@
+images
+run base echo hello from a container
+run -d --name burn base hog
+ps
+procs burn
+stop burn
+run base counter
+halt
