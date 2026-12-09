@@ -1,0 +1,8 @@
+run --name a base hello
+write a /home/note.txt hello box
+diff a
+commit a mine
+images
+run --name b mine hello
+cat b /home/note.txt
+halt
