@@ -8,8 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y nasm qemu-system-x86 gcc-multilib binutils
+      - run: sudo apt-get update && sudo apt-get install -y nasm qemu-system-x86 gcc-multilib binutils python3
       - run: make test
       - run: make e2e
