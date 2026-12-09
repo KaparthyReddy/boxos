@@ -1,0 +1,6 @@
+run --name mem --mem 48 base memhog
+run --name cpu --cpu 15 base hog
+run --pids 3 base forker
+inspect cpu
+ps -a
+halt
